@@ -27,6 +27,18 @@ class XRayOpt:
         self.apply_leanness: bool = False
         self.sample_size: int = 100
         self.normalise_violation: bool = False
+        # known feasible design kept in every sample batch (e.g. the start point); keeps the
+        # trimming from cutting the box down to zero width when a step finds nothing else
+        self.anchor = None
+        # adaptive growth (use_adaptive_growth_rate): an exploration step whose purity (random
+        # samples only) is below min_purity is reverted and the growth rate halved; above
+        # grow_purity the growth rate increases by grow_factor (capped at max_growth_rate)
+        self.grow_purity: float = 0.6
+        self.grow_factor: float = 1.25
+        self.max_growth_rate: float = 0.2
+        self.last_purity: float = np.nan
+        # trimming measure: "fraction" (original), "purity" or "samples" (calculate_box_quality)
+        self.trim_quality: str = "fraction"
 
     def _extract_problem_data(self):
         self.dv_l = self.problem_dv.Lower.to_numpy().astype(np.float64)
@@ -174,7 +186,17 @@ class XRayOpt:
     def calculate_box_quality(self, dv_samples, dv_box, feasible_mask):
         dvs_in_box_mask, _ = self.dvs_in_box(dv_samples, dv_box)
         dvs_in_box_and_feasible = np.logical_and(dvs_in_box_mask, feasible_mask)
-        fraction_useful = sum(dvs_in_box_and_feasible) / len(dvs_in_box_mask)
+        if self.trim_quality == "samples":
+            # sample-based: feasible samples kept x purity inside the box (no reward for
+            # empty volume, which sparse samples in many dimensions cannot resolve)
+            n_good, n_in = sum(dvs_in_box_and_feasible), max(1, sum(dvs_in_box_mask))
+            return n_good * n_good / n_in
+        if self.trim_quality == "purity":
+            # volume x purity inside the box: rewards cuts that remove many infeasible
+            # samples at once (e.g. along the one binding dimension of a thin region)
+            fraction_useful = sum(dvs_in_box_and_feasible) / max(1, sum(dvs_in_box_mask))
+        else:  # "fraction" (original): feasible samples kept / all samples
+            fraction_useful = sum(dvs_in_box_and_feasible) / len(dvs_in_box_mask)
         box_measure = self.box_measure_volume(dv_box, fraction_useful=fraction_useful)
         return box_measure
 
@@ -225,7 +247,9 @@ class XRayOpt:
                         if box_measure > box_measure_best:
                             dv_box_best = adjusted_box.copy()
                             box_measure_best = box_measure
-                dv_box_current = dv_box_best
+                # all cuts tie at zero measure (no feasible sample left): do not cut
+                if box_measure_best > 0:
+                    dv_box_current = dv_box_best
             box_measure = self.calculate_box_quality(
                 dv_samples, dv_box_current, feasible_mask
             )
@@ -262,6 +286,11 @@ class XRayOpt:
             ),
             columns=self.dv_variables,
         )
+        n_random = len(dv_samples)
+        if self.anchor is not None:
+            anchor = np.asarray(self.anchor, dtype=np.float64)
+            if np.all((anchor >= working_box[:, 0]) & (anchor <= working_box[:, 1])):
+                dv_samples.loc[n_random] = anchor
 
         # Evaluate the samples for all the QoIs and generate labels and scores
         qoi_violation = self.compute_qoi_violation(self.evaluate_qois(dv_samples))
@@ -269,8 +298,9 @@ class XRayOpt:
         if sum(feasible_mask) == 0:
             logging.debug("No feasible samples found, relax constraints and retry")
 
-        # Calculate purity and box measure
-        purity = sum(feasible_mask) / sample_size
+        # Calculate purity (random samples only) and box measure
+        purity = sum(feasible_mask[:n_random]) / n_random
+        self.last_purity = purity
         box_measure = self.box_measure_volume(working_box, fraction_useful=purity)
 
         if is_exploration:
@@ -316,8 +346,7 @@ class XRayOpt:
 
             logging.debug(f"{phase_name} iteration {phase_iteration}")
 
-            if is_exploration_phase and iteration > 1 and self.use_adaptive_growth_rate:
-                raise NotImplementedError("Adaptive growth rate is not implemented yet")
+            previous_box, previous_measure = dv_box, box_measure_trimmed
 
             if is_exploration_phase:
                 logging.debug(
@@ -330,6 +359,14 @@ class XRayOpt:
                 self.sample_size,
                 is_exploration=is_exploration_phase,
             )
+            if is_exploration_phase and self.use_adaptive_growth_rate:
+                if self.last_purity < self.min_purity:
+                    logging.debug(f"Purity {self.last_purity:.3f}: revert step, halve growth rate")
+                    dv_box, box_measure_trimmed = previous_box, previous_measure
+                    self.growth_rate *= 0.5
+                    continue
+                if self.last_purity > self.grow_purity:
+                    self.growth_rate = min(self.growth_rate * self.grow_factor, self.max_growth_rate)
             # all samples feasible: keep growing during exploration, stop in consolidation
             if convergence_flag and not is_exploration_phase:
                 logging.debug(

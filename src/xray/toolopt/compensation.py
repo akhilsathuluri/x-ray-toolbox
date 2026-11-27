@@ -8,8 +8,10 @@ design is feasible if *some* B-space choice makes it feasible.
 Reference implementations: Barthelmes et al. (2023, 2025) and the LPL optimisation toolbox
 (MATLAB, Apache-2.0, ``Tutorial/tutorial_05_compensation.m``), which optimises the B-space
 variables for each A-space sample. This minimal version replaces that inner optimisation
-by a batched random search over ``n_candidates`` B-space samples per A-space sample, so a
-single batched call of the underlying problem evaluates all candidates.
+by a batched search over ``n_candidates`` B-space candidates per A-space sample, so a
+single batched call of the underlying problem evaluates all candidates. By default the
+candidate set is drawn once and reused for every design (common random numbers), so a
+design's feasibility is a fixed property rather than a random draw.
 """
 
 import numpy as np
@@ -35,7 +37,7 @@ class CompensatedProblem:
     """
 
     def __init__(self, problem, b_space: pd.DataFrame, qoi_space: pd.DataFrame,
-                 n_candidates=16, b_nominal=None, normalise=True, seed=0):
+                 n_candidates=16, b_nominal=None, normalise=True, seed=0, fixed_candidates=True):
         self.problem = problem
         self.problem_name = f"{getattr(problem, 'problem_name', 'problem')} (compensated)"
         self.b_names = b_space.Variables.to_list()
@@ -49,12 +51,19 @@ class CompensatedProblem:
         self.normalise = normalise
         self.rng = np.random.default_rng(seed)
         self.n_evaluations = 0
+        self.fixed_candidates = fixed_candidates
+        self.candidates = self._draw(1)[0] if fixed_candidates else None
 
-    def _candidates(self, n):
+    def _draw(self, n):
         b = self.rng.uniform(self.b_lower, self.b_upper, (n, self.n_candidates, len(self.b_names)))
         if self.b_nominal is not None:
             b[:, 0] = self.b_nominal
         return b
+
+    def _candidates(self, n):
+        if self.fixed_candidates:
+            return np.broadcast_to(self.candidates, (n,) + self.candidates.shape)
+        return self._draw(n)
 
     def _compute_commons(self, a_samples: pd.DataFrame):
         n, k = len(a_samples), self.n_candidates

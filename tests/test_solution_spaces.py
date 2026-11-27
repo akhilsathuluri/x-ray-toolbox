@@ -117,3 +117,46 @@ def test_crash_design_result_unchanged_by_refactor():
     opt._set_initial_box(np.column_stack([[4.05e5, 2e3, 4.05e5, 15.6, 0.3, 0.3]] * 2))
     _, measure = opt.run_sso_stochastic_iteration()
     assert measure == pytest.approx(40716163565560.09, rel=1e-12)
+
+
+class ThinSlab:
+    """10-D problem feasible only in a thin slab |x0 - 0.5| <= 0.02 (other dims free)."""
+
+    problem_name = "slab"
+
+    def _compute_commons(self, dv):
+        self.var = dv.copy()
+
+    def d(self):
+        self.var["d"] = np.abs(self.var["x0"] - 0.5)
+
+
+def test_thin_feasible_region_from_a_point_start_gives_a_pure_nonzero_box():
+    names = [f"x{i}" for i in range(10)]
+    dv = table([[n, 0.0, 1.0] for n in names])
+    qoi = table([["d", -np.inf, 0.02]])
+    start = np.full(10, 0.5)
+    opt = XRayOpt(seed=0, log_level=logging.WARNING)
+    opt.max_exploration_iterations = opt.max_consolidation_iterations = 15
+    opt.sample_size = 100
+    opt.anchor = start
+    opt.trim_quality = "samples"
+    opt.use_adaptive_growth_rate = True
+    opt.min_purity = 0.05
+    opt.setup_problem(ThinSlab(), dv, qoi)
+    opt._set_initial_box(np.column_stack([start, start]))
+    box, measure = opt.run_sso_stochastic_iteration()
+    assert measure > 0
+    assert np.all((box[:, 0] <= start) & (start <= box[:, 1]))  # contains the start design
+    fresh = np.random.default_rng(3).uniform(box[:, 0], box[:, 1], (20000, 10))
+    assert (np.abs(fresh[:, 0] - 0.5) <= 0.02).mean() > 0.95
+    assert np.min(box[1:, 1] - box[1:, 0]) > 0.3  # the free dimensions grow
+
+
+def test_fixed_compensation_candidates_make_feasibility_deterministic():
+    comp = CompensatedProblem(Tracking(), table([["b", 0, 1]]), table([["err", -np.inf, 0.05]]), n_candidates=8, seed=0)
+    a = pd.DataFrame({"a": np.linspace(0, 1, 50)})
+    comp._compute_commons(a)
+    first = comp.var["b:violation"].to_numpy().copy()
+    comp._compute_commons(a)
+    np.testing.assert_array_equal(comp.var["b:violation"].to_numpy(), first)
