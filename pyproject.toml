@@ -13,6 +13,7 @@ dependencies = ["numpy>=2", "pandas>=2"]
 
 [project.optional-dependencies]
 viz = ["streamlit>=1.44", "plotly>=6", "seaborn>=0.13"]
+dev = ["pytest"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/xray"]

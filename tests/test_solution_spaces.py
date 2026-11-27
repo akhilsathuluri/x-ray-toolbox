@@ -1,0 +1,119 @@
+import logging
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from xray.toolopt.XRayOpt import XRayOpt
+from xray.toolopt.compensation import CompensatedProblem
+from xray.toolopt import family
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def table(rows):
+    return pd.DataFrame(rows, columns=["Variables", "Lower", "Upper"])
+
+
+class SumBelowOne:
+    """x1 + x2 <= 1 on [0, 1]^2: the largest box is a quarter of the unit square."""
+
+    problem_name = "sum"
+
+    def _compute_commons(self, dv):
+        self.var = dv.copy()
+
+    def s(self):
+        self.var["s"] = self.var["x1"] + self.var["x2"]
+
+
+class Tracking:
+    """|a - b| <= 0.05: feasible only if the compensation variable b follows a."""
+
+    problem_name = "tracking"
+
+    def _compute_commons(self, dv):
+        self.var = dv.copy()
+
+    def err(self):
+        self.var["err"] = np.abs(self.var["a"] - self.var["b"])
+
+
+def run(problem, dv, qoi, seed=0, iterations=15, samples=200, init=None):
+    opt = XRayOpt(seed=seed, log_level=logging.WARNING)
+    opt.max_exploration_iterations = opt.max_consolidation_iterations = iterations
+    opt.sample_size = samples
+    opt.setup_problem(problem, dv, qoi)
+    opt._set_initial_box(init)
+    box, measure = opt.run_sso_stochastic_iteration()
+    return opt, box, measure
+
+
+@pytest.mark.parametrize("lower", [-1.0, -np.inf])
+def test_box_lies_inside_the_feasible_region_and_is_large(lower):
+    dv = table([["x1", 0.0, 1.0], ["x2", 0.0, 1.0]])
+    qoi = table([["s", lower, 1.0]])
+    init = np.array([[0.25, 0.25], [0.25, 0.25]])
+    opt, box, measure = run(SumBelowOne(), dv, qoi, init=init)
+    samples = np.random.default_rng(1).uniform(box[:, 0], box[:, 1], (20000, 2))
+    assert (samples.sum(axis=1) <= 1.0).mean() > 0.97  # sampled boxes are pure up to sampling
+    assert np.isfinite(measure)
+    assert np.prod(box[:, 1] - box[:, 0]) > 0.15  # optimum is 0.25
+
+
+def test_compensation_lets_the_a_space_span_what_b_can_follow():
+    qoi = table([["err", -np.inf, 0.05]])
+    init = np.array([[0.5, 0.5], [0.5, 0.5]])
+    # a and b both in the box: they must stay within 0.05 of each other
+    _, box_ab, _ = run(Tracking(), table([["a", 0, 1], ["b", 0, 1]]), qoi, init=init)
+    assert (box_ab[0, 1] - box_ab[0, 0]) < 0.15
+    # b compensated per design: (almost) every a is feasible
+    comp = CompensatedProblem(Tracking(), table([["b", 0, 1]]), qoi, n_candidates=64, seed=1)
+    _, box_a, _ = run(comp, table([["a", 0, 1]]), qoi, init=np.array([[0.5, 0.5]]))
+    assert (box_a[0, 1] - box_a[0, 0]) > 0.9
+    assert comp.var["b:violation"].lt(0).mean() > 0.9  # chosen b mostly feasible
+
+
+def test_compensated_problem_keeps_the_best_candidate_per_design():
+    comp = CompensatedProblem(Tracking(), table([["b", 0, 1]]), table([["err", -np.inf, 0.05]]),
+                              n_candidates=5, b_nominal=[0.3], seed=0)
+    comp._compute_commons(pd.DataFrame({"a": [0.3, 0.9]}))
+    assert comp.var.loc[0, "b:b"] == pytest.approx(0.3)  # nominal candidate is exact here
+    assert comp.var.loc[0, "err"] == pytest.approx(0.0)
+    assert comp.n_evaluations == 10
+
+
+def test_minimal_groups_of_overlapping_intervals():
+    boxes = {"v1": [[0.0, 2.0]], "v2": [[1.0, 3.0]], "v3": [[2.5, 4.0]]}
+    groups = family.minimal_groups(boxes, [0])
+    assert len(groups) == 2
+    shared = dict(groups)
+    assert ("v1", "v2") in shared and shared[("v1", "v2")].tolist() == [[1.0, 2.0]]
+
+
+def test_commonality_counts_components_across_variants():
+    # dims 0-1: motor (shareable), dim 2: link length (disjoint)
+    boxes = {"v1": [[0, 1], [0, 1], [0.1, 0.3]], "v2": [[0.5, 2], [0.2, 2], [0.5, 0.6]]}
+    res = family.commonality(boxes, {"motor": [0, 1], "link": [2]})
+    assert res["n_without_sharing"] == 4
+    assert res["n_unique"] == 3
+    assert len(res["components"]["motor"]) == 1
+    assert family.pairwise_shareable(boxes, [2]) == []
+
+
+def test_set_partitions_count_is_bell_number():
+    assert [sum(1 for _ in family.set_partitions(range(n))) for n in range(1, 7)] == [1, 2, 5, 15, 52, 203]
+
+
+def test_crash_design_result_unchanged_by_refactor():
+    import sys
+
+    sys.path.insert(0, str(ROOT))
+    from problems.CrashDesign.library.CrashDesign import CrashDesign
+
+    opt = XRayOpt(seed=0, log_level=logging.WARNING)
+    opt._setup_problem(problem_path=str(ROOT / "problems/CrashDesign"), problem_class=CrashDesign())
+    opt._set_initial_box(np.column_stack([[4.05e5, 2e3, 4.05e5, 15.6, 0.3, 0.3]] * 2))
+    _, measure = opt.run_sso_stochastic_iteration()
+    assert measure == pytest.approx(40716163565560.09, rel=1e-12)
