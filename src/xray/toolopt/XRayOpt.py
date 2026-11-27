@@ -26,6 +26,7 @@ class XRayOpt:
         self.slack: float = 0.0
         self.apply_leanness: bool = False
         self.sample_size: int = 100
+        self.normalise_violation: bool = False
 
     def _extract_problem_data(self):
         self.dv_l = self.problem_dv.Lower.to_numpy().astype(np.float64)
@@ -47,16 +48,31 @@ class XRayOpt:
 
     def _setup_problem(self, problem_path, problem_class):
         self.problem_path = problem_path
-        self.prob = problem_class
-        dv = pd.read_csv(self.problem_path + "/input/dv_space.csv", dtype=str)
-        qoi = pd.read_csv(self.problem_path + "/input/qoi_space.csv", dtype=str)
+        dv = pd.read_csv(problem_path + "/input/dv_space.csv", dtype=str)
+        qoi = pd.read_csv(problem_path + "/input/qoi_space.csv", dtype=str)
         dv[dv.columns[1:3]] = dv[dv.columns[1:3]].astype(np.float64)
         qoi[qoi.columns[1:3]] = qoi[qoi.columns[1:3]].astype(np.float64)
-        self.problem_dv = dv
-        self.problem_qoi = qoi
-        self.problem_dv_size = dv.shape[0]
-        self.problem_qoi_size = qoi.shape[0]
+        self.setup_problem(problem_class, dv, qoi)
+
+    def setup_problem(self, problem_class, dv_space, qoi_space):
+        """Set up a problem from tables instead of files.
+
+        ``dv_space``/``qoi_space`` are DataFrames with columns Variables, Lower, Upper
+        (optionally Units, Description); one-sided requirements use -inf/inf.
+        """
+        self.prob = problem_class
+        self.problem_dv = dv_space.reset_index(drop=True)
+        self.problem_qoi = qoi_space.reset_index(drop=True)
+        self.problem_dv_size = self.problem_dv.shape[0]
+        self.problem_qoi_size = self.problem_qoi.shape[0]
         self._extract_problem_data()
+
+    def evaluate_qois(self, dv_samples):
+        """Evaluate all QoIs for a batch of samples (DataFrame with the DV columns)."""
+        self.prob._compute_commons(dv_samples)
+        for method in self.qoi_variables:
+            getattr(self.prob, method)()
+        return self.prob.var[self.qoi_variables].to_numpy().astype(np.float64)
 
     def update_qoi_bounds(self, qoi):
         self.qoi_l = qoi.Lower.to_numpy().astype(np.float64)
@@ -75,8 +91,12 @@ class XRayOpt:
         return dv_box_grown
 
     def compute_qoi_violation(self, qoi_evaluated):
-        qoi_violation = np.zeros_like(qoi_evaluated)
+        # optional: express violations relative to the requirement size so QoIs in
+        # different units (rad, kg, s) are comparable when ranking infeasible samples
         normalisation_factor = 1.0
+        if self.normalise_violation:
+            bound = np.where(np.isfinite(self.qoi_u), self.qoi_u, self.qoi_l)
+            normalisation_factor = np.where(np.isfinite(bound) & (bound != 0), np.abs(bound), 1.0)
         qoi_violation_l = (self.qoi_l - qoi_evaluated) / normalisation_factor
         qoi_violation_u = (qoi_evaluated - self.qoi_u) / normalisation_factor
         qoi_violation = np.maximum(qoi_violation_l, qoi_violation_u)
@@ -86,8 +106,11 @@ class XRayOpt:
         max_violation = np.max(qoi_violation, axis=1)
         score = np.zeros_like(max_violation)
         feasible_mask = (max_violation < 0).astype(bool)
-        score[feasible_mask] = np.mean(qoi_violation[feasible_mask], axis=1)
-        score[~feasible_mask] = np.linalg.norm(qoi_violation[~feasible_mask], axis=1)
+        # one-sided requirements give -inf margins; leave them out of the scores
+        # (identical to the previous behaviour when all bounds are finite)
+        finite = np.where(np.isfinite(qoi_violation), qoi_violation, np.nan)
+        score[feasible_mask] = np.nanmean(finite[feasible_mask], axis=1)
+        score[~feasible_mask] = np.sqrt(np.nansum(finite[~feasible_mask] ** 2, axis=1))
         return score, feasible_mask
 
     def get_trimming_order(self, qoi_score):
@@ -240,16 +263,8 @@ class XRayOpt:
             columns=self.dv_variables,
         )
 
-        # Evaluate the samples for all the QoIs
-        self.prob._compute_commons(dv_samples)
-        for method in self.qoi_variables:
-            func = getattr(self.prob, method)
-            func()
-
-        # Generate labels and scores
-        qoi_violation = self.compute_qoi_violation(
-            self.prob.var[self.qoi_variables].to_numpy().astype(np.float64)
-        )
+        # Evaluate the samples for all the QoIs and generate labels and scores
+        qoi_violation = self.compute_qoi_violation(self.evaluate_qois(dv_samples))
         qoi_score, feasible_mask = self.compute_qoi_violation_score(qoi_violation)
         if sum(feasible_mask) == 0:
             logging.debug("No feasible samples found, relax constraints and retry")
@@ -315,7 +330,8 @@ class XRayOpt:
                 self.sample_size,
                 is_exploration=is_exploration_phase,
             )
-            if convergence_flag:
+            # all samples feasible: keep growing during exploration, stop in consolidation
+            if convergence_flag and not is_exploration_phase:
                 logging.debug(
                     f"Convergence achieved at iteration {iteration} with box measure: {box_measure_trimmed}"
                 )
