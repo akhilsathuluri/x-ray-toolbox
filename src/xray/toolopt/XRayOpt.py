@@ -372,7 +372,7 @@ if __name__ == "__main__":
     ssOpt = XRayOpt(seed=0, log_level=logging.DEBUG)
     ssOpt._setup_problem(
         problem_path=toolbox_path + "/problems/CrashDesign/",
-        problem_name="Crash Design example",
+        
         problem_class=CrashDesign(),
     )
     box_init_guess = np.column_stack([[4.05e5, 2e3, 4.05e5, 15.6, 0.3, 0.3]] * 2)

@@ -19,9 +19,9 @@
 
 import streamlit as st
 import numpy as np
-from src.description import *
-from src.toolviz.XRayViz import XRayViz
-from src.toolopt.XRayOpt import XRayOpt
+from xray.description import *
+from xray.toolviz.XRayViz import XRayViz
+from xray.toolopt.XRayOpt import XRayOpt
 import logging
 import json
 import os

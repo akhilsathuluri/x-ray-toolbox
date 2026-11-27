@@ -6,6 +6,7 @@ platforms = ["linux-64"]
 version = "0.1.0"
 
 [tasks]
+app = "streamlit run app.py"
 
 [dependencies]
 python = "3.12.*"
@@ -16,3 +17,6 @@ numpy = ">=2.2.5,<3"
 seaborn = ">=0.13.2,<0.14"
 ipykernel = ">=6.29.5,<7"
 joblib = ">=1.4.2,<2"
+
+[pypi-dependencies]
+x-ray-toolbox = { path = ".", editable = true, extras = ["viz"] }

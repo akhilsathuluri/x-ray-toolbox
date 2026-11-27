@@ -22,7 +22,7 @@ import numpy as np
 import pandas as pd
 import os
 import plotly.graph_objs as go
-from src.description import *
+from xray.description import *
 from importlib import import_module
 import plotly.io as pio
 import json

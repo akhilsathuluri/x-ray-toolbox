@@ -1,0 +1,18 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "x-ray-toolbox"
+version = "0.1.0"
+description = "Solution space optimisation and X-Ray visualisation of multi-dimensional design problems"
+authors = [{ name = "Akhil Sathuluri", email = "akhil.sathuluri@tum.de" }]
+license = "MIT"
+requires-python = ">=3.12"
+dependencies = ["numpy>=2", "pandas>=2"]
+
+[project.optional-dependencies]
+viz = ["streamlit>=1.44", "plotly>=6", "seaborn>=0.13"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/xray"]
