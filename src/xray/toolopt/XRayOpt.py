@@ -50,8 +50,8 @@ class XRayOpt:
         self.prob = problem_class
         dv = pd.read_csv(self.problem_path + "/input/dv_space.csv", dtype=str)
         qoi = pd.read_csv(self.problem_path + "/input/qoi_space.csv", dtype=str)
-        dv.iloc[:, 1:3] = dv.iloc[:, 1:3].astype(np.float64)
-        qoi.iloc[:, 1:3] = qoi.iloc[:, 1:3].astype(np.float64)
+        dv[dv.columns[1:3]] = dv[dv.columns[1:3]].astype(np.float64)
+        qoi[qoi.columns[1:3]] = qoi[qoi.columns[1:3]].astype(np.float64)
         self.problem_dv = dv
         self.problem_qoi = qoi
         self.problem_dv_size = dv.shape[0]
