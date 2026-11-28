@@ -141,3 +141,79 @@ def cost_optimal_commonality(boxes: dict, components: dict, volumes: dict, unit_
         total += best["cost"]
     return {"components": result, "family_cost": total,
             "n_unique": sum(len(r["best"]["groups"]) for r in result.values())}
+
+
+# ---- family-aware solution spaces ------------------------------------------------------
+#
+# Intersecting independently grown boxes makes commonality depend on where each box lands.
+# Instead, for a given sharing pattern, compute ONE box over the joint design vector
+#   [shared variables (one copy), private variables of variant 1, ..., of variant n]
+# whose QoIs are each variant's largest requirement violation (feasible iff all <= 0).
+# Shared components then get a common permissible region by construction, and patterns
+# can be compared by the joint box measure.
+
+
+class FamilyProblem:
+    """x-ray problem over the joint design vector of a product family.
+
+    ``variants``: name -> (problem, qoi_space) with the usual x-ray problem interface;
+    ``dv_names``: design variables of one product; ``shared``: those shared by all
+    variants. Private columns are named ``"<variant>:<dv>"``; QoIs are ``"viol:<variant>"``
+    (upper bound 0). A ``CompensatedProblem`` may be used as a variant problem.
+    """
+
+    def __init__(self, variants: dict, dv_names, shared, normalise=True):
+        from xray.toolopt.compensation import requirement_violation
+
+        self._violation = requirement_violation
+        self.variants = variants
+        self.dv_names = list(dv_names)
+        self.shared = [d for d in self.dv_names if d in set(shared)]
+        self.private = [d for d in self.dv_names if d not in set(shared)]
+        self.normalise = normalise
+        self.problem_name = "family"
+        self.qoi_names = [f"viol:{v}" for v in variants]
+
+    def joint_columns(self):
+        return self.shared + [f"{v}:{d}" for v in self.variants for d in self.private]
+
+    def joint_dv_space(self, dv_space):
+        """Joint design-variable table from one product's table (Variables, Lower, Upper)."""
+        import pandas as pd
+
+        base = dv_space.set_index("Variables")
+        rows = [[c, *base.loc[c.split(":")[-1], ["Lower", "Upper"]].tolist()] for c in self.joint_columns()]
+        return pd.DataFrame(rows, columns=["Variables", "Lower", "Upper"])
+
+    def qoi_space(self):
+        import pandas as pd
+
+        return pd.DataFrame([[q, -np.inf, 0.0] for q in self.qoi_names], columns=["Variables", "Lower", "Upper"])
+
+    def _compute_commons(self, joint):
+        import pandas as pd
+
+        self.var = joint.reset_index(drop=True).copy()
+        for v, (problem, qoi_space) in self.variants.items():
+            x = pd.DataFrame({d: self.var[d] if d in self.shared else self.var[f"{v}:{d}"] for d in self.dv_names})
+            problem._compute_commons(x)
+            if "b:violation" in getattr(problem, "var", {}):  # compensated: already a violation
+                viol = problem.var["b:violation"].to_numpy(float)
+            else:
+                names = qoi_space.Variables.to_list()
+                for name in names:
+                    getattr(problem, name)()
+                viol = self._violation(problem.var[names].to_numpy(float), qoi_space.Lower.to_numpy(float),
+                                       qoi_space.Upper.to_numpy(float), self.normalise)
+            self.var[f"viol:{v}"] = viol
+
+    def __getattr__(self, name):
+        if name in self.__dict__.get("qoi_names", ()):
+            return lambda: None
+        raise AttributeError(name)
+
+    def split(self, joint_box):
+        """Per-variant boxes (rows in ``dv_names`` order) from a joint box."""
+        cols = self.joint_columns()
+        jb = {c: np.asarray(joint_box)[i] for i, c in enumerate(cols)}
+        return {v: np.array([jb[d] if d in self.shared else jb[f"{v}:{d}"] for d in self.dv_names]) for v in self.variants}

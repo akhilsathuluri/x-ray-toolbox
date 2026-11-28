@@ -221,3 +221,38 @@ def test_vertex_verification_shrinks_a_box_with_infeasible_corners():
     assert scale > 0.6 and purity >= 0.99 and n == 200 * 9
     ok_box = np.array([[0.3, 0.7], [0.3, 0.7]])
     assert opt.verify_vertices(ok_box, n_vertices=100)[1] == 1.0
+
+
+class Window:
+    """Feasible iff x in [lo, hi] (y is free)."""
+
+    problem_name = "window"
+
+    def __init__(self, lo, hi):
+        self.lo, self.hi = lo, hi
+
+    def _compute_commons(self, dv):
+        self.var = dv.copy()
+
+    def d(self):
+        self.var["d"] = np.maximum(self.lo - self.var["x"], self.var["x"] - self.hi)
+
+
+def test_family_problem_gives_shared_variables_a_common_feasible_interval():
+    q = table([["d", -np.inf, 0.0]])
+    fam = family.FamilyProblem({"v1": (Window(0.0, 0.6), q), "v2": (Window(0.4, 1.0), q)}, ["x", "y"], shared=["x"])
+    assert fam.joint_columns() == ["x", "v1:y", "v2:y"]
+    opt = XRayOpt(seed=0, log_level=logging.WARNING)
+    opt.max_exploration_iterations = opt.max_consolidation_iterations = 15
+    opt.sample_size = 100
+    opt.trim_quality = "samples"
+    opt.use_adaptive_growth_rate = True
+    opt.min_purity = 0.05
+    opt.anchor = np.array([0.5, 0.5, 0.5])
+    opt.setup_problem(fam, fam.joint_dv_space(table([["x", 0, 1], ["y", 0, 1]])), fam.qoi_space())
+    opt._set_initial_box(np.column_stack([opt.anchor, opt.anchor]))
+    box, _ = opt.run_sso_stochastic_iteration()
+    boxes = fam.split(box)
+    np.testing.assert_allclose(boxes["v1"][0], boxes["v2"][0])  # one shared interval
+    assert 0.4 - 1e-9 <= box[0, 0] and box[0, 1] <= 0.6 + 1e-9 and box[0, 1] - box[0, 0] > 0.12
+    assert min(box[1, 1] - box[1, 0], box[2, 1] - box[2, 0]) > 0.6  # private y grows freely
