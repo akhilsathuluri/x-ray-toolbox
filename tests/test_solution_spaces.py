@@ -160,3 +160,32 @@ def test_fixed_compensation_candidates_make_feasibility_deterministic():
     first = comp.var["b:violation"].to_numpy().copy()
     comp._compute_commons(a)
     np.testing.assert_array_equal(comp.var["b:violation"].to_numpy(), first)
+
+
+def test_cost_optimal_sharing_crosses_over_at_the_analytic_complexity_cost():
+    # 1-D: variant intervals [0, 2] and [1, 3], unit cost c(x) = x, unit volumes.
+    # separate: x = (0, 1) -> 0 + 1 + 2 c_C;  shared: x = 1 on [1, 2] -> 2 + c_C.
+    # sharing pays iff c_C > 1.
+    boxes = {"v1": [[0.0, 2.0]], "v2": [[1.0, 3.0]]}
+    kw = dict(components={"c": [0]}, volumes={"v1": 1.0, "v2": 1.0}, unit_cost={"c": lambda x: x[0]}, direction={"c": [1]})
+    low = family.cost_optimal_commonality(boxes, complexity_cost={"c": 0.5}, **kw)
+    high = family.cost_optimal_commonality(boxes, complexity_cost={"c": 2.0}, **kw)
+    assert len(low["components"]["c"]["best"]["groups"]) == 2 and low["family_cost"] == pytest.approx(2.0)
+    assert len(high["components"]["c"]["best"]["groups"]) == 1 and high["family_cost"] == pytest.approx(4.0)
+    costs = {len(o["groups"]): o["cost"] for o in low["components"]["c"]["options"]}
+    assert costs == {2: pytest.approx(2.0), 1: pytest.approx(2.5)}
+
+
+def test_cheapest_point_respects_cost_direction_and_margin():
+    box = [[0.0, 10.0], [0.0, 10.0], [0.0, 10.0]]
+    np.testing.assert_allclose(family.cheapest_point(box, [1, -1, 0], margin=0.05), [0.5, 9.5, 5.0])
+
+
+def test_economies_of_scale_can_make_sharing_pay_without_complexity_cost():
+    boxes = {"v1": [[0.0, 2.0]], "v2": [[1.0, 3.0]]}
+    res = family.cost_optimal_commonality(
+        boxes, {"c": [0]}, {"v1": 1.0, "v2": 1.0}, {"c": lambda x: 1.0 + x[0]}, {"c": [1]}, {"c": 0.0},
+        scale={"c": family.power_law_scale(1.0, 0.5)})
+    # separate: 1*1*1 + 1*2*1 = 3; shared: 2 * 2 * 2^-0.5 = 2.83
+    assert len(res["components"]["c"]["best"]["groups"]) == 1
+    assert res["family_cost"] == pytest.approx(4 / np.sqrt(2))

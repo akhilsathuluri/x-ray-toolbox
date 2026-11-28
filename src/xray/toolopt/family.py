@@ -76,3 +76,68 @@ def pairwise_shareable(boxes: dict, dims):
     """Pairs of variants whose boxes intersect on ``dims``."""
     return [(a, b) for a, b in combinations(boxes, 2)
             if intersection([np.asarray(boxes[a])[list(dims)], np.asarray(boxes[b])[list(dims)]]) is not None]
+
+
+# ---- cost-optimal commonality (Rötzer, Berger, Zimmermann 2022, Eq. 1-2) -------------------
+#
+#   C_PF = sum_j sum_i N_ij c_j(x_ij) d_j(N_ij)  +  sum_j n_CV,j c_C,j
+#
+# N_ij: production volume of variant i of component j (sum of the product volumes sharing it),
+# c_j: design-dependent unit cost, d_j: economies-of-scale factor, c_C,j: complexity cost per
+# component variant. The paper does not state d_j; ``power_law_scale`` is an assumed form.
+# With box solution spaces the components decouple, so each component's commonality pattern
+# is optimised independently and exactly (all set partitions of the product variants).
+
+
+def power_law_scale(n_ref=1.0, exponent=0.0):
+    """d(N) = (N / n_ref)^-exponent (no economies of scale for exponent 0)."""
+    return lambda n: (n / n_ref) ** (-exponent)
+
+
+def cheapest_point(box, direction, margin=0.0):
+    """Design in ``box`` (dims x 2) at the cheap end of each dimension.
+
+    ``direction`` per dimension: +1 cost increases with the value (take the lower end),
+    -1 cost decreases with the value (upper end), 0 cost-neutral (box centre). ``margin``
+    pulls the point inside by that fraction of the width (box corners are where a sampled
+    box is least reliable).
+    """
+    box = np.asarray(box, float)
+    lo, hi, d = box[:, 0], box[:, 1], np.asarray(direction, float)
+    w = hi - lo
+    return np.where(d > 0, lo + margin * w, np.where(d < 0, hi - margin * w, (lo + hi) / 2))
+
+
+def cost_optimal_commonality(boxes: dict, components: dict, volumes: dict, unit_cost: dict,
+                             direction: dict, complexity_cost: dict, scale=None, margin=0.0):
+    """Cost-optimal grouping and design per component.
+
+    ``components``: name -> design-variable indices; ``unit_cost``: name -> c_j(x) on that
+    component's variables; ``direction``: name -> per-variable cost direction (see
+    ``cheapest_point``); ``complexity_cost``: name -> c_C,j; ``volumes``: product -> N_k;
+    ``scale``: name -> d_j (default: no economies of scale).
+    Returns per component the best grouping, its cost, and the cost of every valid grouping.
+    """
+    names = list(boxes)
+    result, total = {}, 0.0
+    for comp, dims in components.items():
+        d = (scale or {}).get(comp, lambda n: 1.0)
+        sub = {v: np.asarray(boxes[v], float)[list(dims)] for v in names}
+        options = []
+        for partition in set_partitions(names):
+            groups, cost = [], 0.0
+            for g in partition:
+                shared = intersection([sub[v] for v in g])
+                if shared is None:
+                    break
+                x = cheapest_point(shared, direction[comp], margin)
+                n = sum(volumes[v] for v in g)
+                cost += n * unit_cost[comp](x) * d(n) + complexity_cost[comp]
+                groups.append({"variants": list(g), "design": x.tolist(), "volume": n})
+            else:
+                options.append({"groups": groups, "cost": float(cost)})
+        best = min(options, key=lambda o: (o["cost"], len(o["groups"])))
+        result[comp] = {"best": best, "options": options}
+        total += best["cost"]
+    return {"components": result, "family_cost": total,
+            "n_unique": sum(len(r["best"]["groups"]) for r in result.values())}
