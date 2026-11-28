@@ -37,7 +37,8 @@ class CompensatedProblem:
     """
 
     def __init__(self, problem, b_space: pd.DataFrame, qoi_space: pd.DataFrame,
-                 n_candidates=16, b_nominal=None, normalise=True, seed=0, fixed_candidates=True):
+                 n_candidates=16, b_nominal=None, normalise=True, seed=0, fixed_candidates=True,
+                 candidates=None):
         self.problem = problem
         self.problem_name = f"{getattr(problem, 'problem_name', 'problem')} (compensated)"
         self.b_names = b_space.Variables.to_list()
@@ -51,8 +52,12 @@ class CompensatedProblem:
         self.normalise = normalise
         self.rng = np.random.default_rng(seed)
         self.n_evaluations = 0
-        self.fixed_candidates = fixed_candidates
-        self.candidates = self._draw(1)[0] if fixed_candidates else None
+        self.fixed_candidates = fixed_candidates or candidates is not None
+        if candidates is not None:  # explicit (e.g. structured) candidate set, shape (k, n_b)
+            self.candidates = np.asarray(candidates, float)
+            self.n_candidates = len(self.candidates)
+        else:
+            self.candidates = self._draw(1)[0] if fixed_candidates else None
 
     def _draw(self, n):
         b = self.rng.uniform(self.b_lower, self.b_upper, (n, self.n_candidates, len(self.b_names)))

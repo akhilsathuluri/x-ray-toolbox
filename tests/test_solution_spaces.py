@@ -189,3 +189,11 @@ def test_economies_of_scale_can_make_sharing_pay_without_complexity_cost():
     # separate: 1*1*1 + 1*2*1 = 3; shared: 2 * 2 * 2^-0.5 = 2.83
     assert len(res["components"]["c"]["best"]["groups"]) == 1
     assert res["family_cost"] == pytest.approx(4 / np.sqrt(2))
+
+
+def test_explicit_candidate_set_is_used_for_every_design():
+    cand = np.array([[0.1], [0.5], [0.9]])
+    comp = CompensatedProblem(Tracking(), table([["b", 0, 1]]), table([["err", -np.inf, 0.05]]), candidates=cand)
+    comp._compute_commons(pd.DataFrame({"a": [0.48, 0.12, 0.7]}))
+    np.testing.assert_allclose(comp.var["b:b"], [0.5, 0.1, 0.5])  # nearest candidate wins
+    assert comp.var["b:violation"].tolist()[:2] == pytest.approx([-0.6, -0.6]) and comp.n_evaluations == 9
