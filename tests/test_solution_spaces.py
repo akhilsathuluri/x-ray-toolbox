@@ -197,3 +197,27 @@ def test_explicit_candidate_set_is_used_for_every_design():
     comp._compute_commons(pd.DataFrame({"a": [0.48, 0.12, 0.7]}))
     np.testing.assert_allclose(comp.var["b:b"], [0.5, 0.1, 0.5])  # nearest candidate wins
     assert comp.var["b:violation"].tolist()[:2] == pytest.approx([-0.6, -0.6]) and comp.n_evaluations == 9
+
+
+class Disk:
+    """||x - 0.5|| <= 0.4 in 2-D: the largest inscribed square has half-width 0.4/sqrt(2)."""
+
+    problem_name = "disk"
+
+    def _compute_commons(self, dv):
+        self.var = dv.copy()
+
+    def r(self):
+        self.var["r"] = np.hypot(self.var["x1"] - 0.5, self.var["x2"] - 0.5)
+
+
+def test_vertex_verification_shrinks_a_box_with_infeasible_corners():
+    opt = XRayOpt(seed=0, log_level=logging.WARNING)
+    opt.setup_problem(Disk(), table([["x1", 0, 1], ["x2", 0, 1]]), table([["r", -np.inf, 0.4]]))
+    too_big = np.array([[0.1, 0.9], [0.1, 0.9]])  # corners at radius 0.566
+    box, scale, purity, n = opt.verify_vertices(too_big, n_vertices=200, target=0.99, steps=8)
+    half = (box[:, 1] - box[:, 0]) / 2
+    assert np.hypot(*half) <= 0.4 + 1e-9  # every corner inside the disk
+    assert scale > 0.6 and purity >= 0.99 and n == 200 * 9
+    ok_box = np.array([[0.3, 0.7], [0.3, 0.7]])
+    assert opt.verify_vertices(ok_box, n_vertices=100)[1] == 1.0

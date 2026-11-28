@@ -39,6 +39,10 @@ class XRayOpt:
         self.last_purity: float = np.nan
         # trimming measure: "fraction" (original), "purity" or "samples" (calculate_box_quality)
         self.trim_quality: str = "fraction"
+        # fraction of each batch drawn at random box vertices (consolidation, and exploration if
+        # vertex_in_exploration); uniform samples in many dimensions almost never test corners
+        self.vertex_fraction: float = 0.0
+        self.vertex_in_exploration: bool = False
 
     def _extract_problem_data(self):
         self.dv_l = self.problem_dv.Lower.to_numpy().astype(np.float64)
@@ -286,6 +290,11 @@ class XRayOpt:
             ),
             columns=self.dv_variables,
         )
+        use_vertices = self.vertex_fraction > 0 and (not is_exploration or self.vertex_in_exploration)
+        if use_vertices:
+            n_v = int(round(self.vertex_fraction * sample_size))
+            pick = self.rng.integers(0, 2, size=(n_v, self.problem_dv_size)).astype(bool)
+            dv_samples.iloc[:n_v] = np.where(pick, working_box[:, 1], working_box[:, 0])
         n_random = len(dv_samples)
         if self.anchor is not None:
             anchor = np.asarray(self.anchor, dtype=np.float64)
@@ -390,6 +399,39 @@ class XRayOpt:
                 logging.debug(f"Final DV box: {dv_box}")
 
         return dv_box, box_measure_trimmed
+
+    def verify_vertices(self, dv_box, n_vertices=500, target=0.99, steps=6):
+        """Shrink the box about its centre until random vertices pass.
+
+        Uniform interior samples in many dimensions almost never test the corners, where
+        violations of convex or monotone requirements sit. Bisects the largest scale
+        s in (0, 1] at which at least ``target`` of ``n_vertices`` random vertices are
+        feasible. Returns (box, scale, vertex_purity, evaluations).
+        """
+        centre, half = dv_box.mean(axis=1), (dv_box[:, 1] - dv_box[:, 0]) / 2
+
+        def vertex_purity(scale):
+            pick = self.rng.integers(0, 2, size=(n_vertices, self.problem_dv_size)).astype(bool)
+            verts = np.where(pick, centre + scale * half, centre - scale * half)
+            qoi = self.evaluate_qois(pd.DataFrame(verts, columns=self.dv_variables))
+            _, feasible = self.compute_qoi_violation_score(self.compute_qoi_violation(qoi))
+            return feasible.mean()
+
+        evaluations = n_vertices
+        purity = vertex_purity(1.0)
+        if purity >= target:
+            return dv_box, 1.0, float(purity), evaluations
+        lo, hi, best_purity = 0.0, 1.0, np.nan
+        for _ in range(steps):
+            mid = (lo + hi) / 2
+            p_mid = vertex_purity(mid)
+            evaluations += n_vertices
+            if p_mid >= target:
+                lo, best_purity = mid, p_mid
+            else:
+                hi = mid
+        box = np.column_stack([centre - lo * half, centre + lo * half])
+        return box, float(lo), float(best_purity), evaluations
 
     def export_optimisation_result(self, dv_box):
         dv_solution_space = pd.DataFrame(
